@@ -37,11 +37,18 @@ enum AppMode {
     Decide,
 }
 
+enum Request {
+    Open,
+    Close,
+}
+
 struct OchreApp {
     mode: AppMode,
 
     // Sub-mode views
     //browse: Browse,
+    left_expanded: bool,
+
     //decide: Decide,
 }
 
@@ -60,15 +67,98 @@ impl OchreApp {
 
         Self {
             mode: AppMode::Browse,
+
+            // Browse state
+            left_expanded: true,
         }
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("top").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("ochre").strong().color(OCHRE));
+
+                ui.separator();
+
+                if ui.selectable_label(self.mode == AppMode::Browse, "Browse").clicked() {
+                    self.mode = AppMode::Browse;
+                }
+
+                if ui.selectable_label(self.mode == AppMode::Decide, "Decide  ⏎").clicked() {
+                    self.mode = AppMode::Decide;
+                }
+            });
+        });
+    }
+
+    // TODO: convert this into a custom left/right sidebar that lets us give it like 1 ui function
+    // one for expanded or something and it handles it (and it handles the collapsed state)
+    fn browse(&mut self, ui: &mut egui::Ui) {
+        let collapsed = egui::Panel::left("left_collapsed")
+            .resizable(true)
+            .exact_size(26.0)
+            .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(2, 6)));
+
+        let expanded = egui::Panel::left("left_expanded")
+            .resizable(true)
+            .min_size(120.0)
+            .default_size(220.0);
+
+        let mut left_expanded = self.left_expanded;
+
+        let request = egui::Panel::show_switched(
+            ui,
+            &mut left_expanded,
+            collapsed,
+            expanded,
+            |ui, show_expanded| {
+                let mut ret = None;
+
+                if show_expanded {
+                    if ui.selectable_label(false, "Root").clicked() {
+                        ret = Some(Request::Close);
+                    }
+                    ui.separator();
+                    ui.label("content");
+                } else {
+                    ui.vertical_centered(|ui| {
+                        if ui.selectable_label(false, "R").clicked() {
+                            ret = Some(Request::Open);
+                        }
+                    });
+                }
+                ret
+            },
+        ).inner;
+
+        self.left_expanded = left_expanded;
+        match request {
+            Some(Request::Open) => self.left_expanded = true,
+            Some(Request::Close) => self.left_expanded = false,
+            None => (),
+        }
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.heading("Hello World!");
+        });
     }
 }
 
+// Layout:
+// left -> (expanded) -> root, +add....
+// left -> (collapsed) -> (vertical root)
+
 impl eframe::App for OchreApp {
    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-       egui::CentralPanel::default().show(ui, |ui| {
-           ui.heading("Hello World!");
-       });
+       self.top_bar(ui);
+
+       match self.mode {
+           AppMode::Browse => {
+               self.browse(ui);
+           },
+           AppMode::Decide => {
+           },
+       }
    }
 }
 
