@@ -91,9 +91,27 @@ impl OchreApp {
     }
 
     fn browse(&mut self, ui: &mut egui::Ui) {
-        sidebar("Roots", &mut self.left_expanded, ui, Side::Left, |ui| {
-            ui.label("content");
-        });
+        sidebar(
+            "Roots",
+            &mut self.left_expanded,
+            ui,
+            Side::Left,
+            |ui| {
+                if ui.button("⟳").on_hover_text("Refresh").clicked() {
+                    println!("refresh");
+                }
+                let picking = false;
+                if ui
+                    .add_enabled(!picking, egui::Button::new("＋ Add…"))
+                    .clicked()
+                {
+                    println!("picking");
+                }
+            },
+            |ui| {
+                ui.label("content");
+            },
+        );
 
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("Hello World!");

@@ -7,6 +7,7 @@ pub const OCHRE: Color32 = Color32::from_rgb(204, 119, 34);
 pub const CANVAS: Color32 = Color32::from_rgb(12, 12, 13);
 pub const IMAGE_BACKDROP: Color32 = Color32::from_rgb(40, 40, 42);
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Side {
     Left,
     Right,
@@ -17,29 +18,40 @@ enum Request {
     Close,
 }
 
+struct HeaderRow {
+    title: egui::Response,
+    width: f32,
+}
+
 // TODO: support N+ number of 'tabs'
 pub fn sidebar(
     title: &str,
     expanded: &mut bool,
     ui: &mut egui::Ui,
     side: Side,
+    top_content: impl FnOnce(&mut egui::Ui),
     content: impl FnOnce(&mut egui::Ui),
 ) {
-    let collapsed_panel = match side {
-        Side::Left => egui::Panel::left("left_collapsed"),
-        Side::Right => egui::Panel::right("right_collapsed"),
-    }
-    .resizable(true)
-    .exact_size(26.0)
-    .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(2, 6)));
+    // Measure once a frame, this measurement is used next frame
+    let min_width_id = egui::Id::new(("sidebar_min_width", side, title));
+    let min_width = ui
+        .data(|d| d.get_temp::<f32>(min_width_id))
+        .unwrap_or(120.0);
 
-    let expanded_panel = match side {
-        Side::Left => egui::Panel::left("left_expanded"),
-        Side::Right => egui::Panel::right("right_expanded"),
-    }
-    .resizable(true)
-    .min_size(120.0)
-    .default_size(220.0);
+    let panel = |salt: &'static str| match side {
+        Side::Left => egui::Panel::left((salt, side, title)),
+        Side::Right => egui::Panel::right((salt, side, title)),
+    };
+
+    let collapsed_panel = panel("collapsed")
+        .resizable(true)
+        .exact_size(26.0)
+        .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(2, 6)));
+
+    let expanded_panel = panel("expanded")
+        .resizable(true)
+        .default_size(220.0)
+        .min_size(min_width);
 
     let request = egui::Panel::show_switched(
         ui,
@@ -47,10 +59,16 @@ pub fn sidebar(
         collapsed_panel,
         expanded_panel,
         |ui, show_expanded| {
+            // TODO: probs can do better than 2x mut here
             let mut ret = None;
+            let mut size = None;
 
             if show_expanded {
-                if ui.selectable_label(false, title).clicked() {
+                let content_rect = ui.max_rect();
+                let resp = header_row(title, ui, top_content);
+                size = Some((resp.width, content_rect));
+
+                if resp.title.clicked() {
                     ret = Some(Request::Close);
                 }
                 ui.separator();
@@ -63,16 +81,43 @@ pub fn sidebar(
                     ui.separator();
                 });
             }
-            ret
+            (ret, size)
         },
-    )
-    .inner;
+    );
 
-    match request {
+    // Handle the measurements
+    if let Some((header_width, content_rect)) = request.inner.1 {
+        let margins = request.response.rect.width() - content_rect.width();
+        let needed = header_width + margins;
+        if (needed - min_width).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(min_width_id, needed));
+            ui.ctx().request_discard("sidebar header width changed");
+        }
+    }
+
+    match request.inner.0 {
         Some(Request::Open) => *expanded = true,
         Some(Request::Close) => *expanded = false,
         None => (),
     }
+}
+
+pub fn header_row(
+    title: &str,
+    ui: &mut egui::Ui,
+    top_content: impl FnOnce(&mut egui::Ui),
+) -> HeaderRow {
+    ui.horizontal(|ui| {
+        let title = ui.selectable_label(false, title);
+        let right = ui.with_layout(
+            egui::Layout::right_to_left(egui::Align::Center),
+            top_content,
+        );
+        let width = title.rect.width() + ui.spacing().item_spacing.x + right.response.rect.width();
+
+        HeaderRow { title, width }
+    })
+    .inner
 }
 
 pub fn vertical_selectable_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
