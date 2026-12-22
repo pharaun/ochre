@@ -24,6 +24,8 @@ struct HeaderRow {
 }
 
 // TODO: support N+ number of 'tabs'
+// - For this, would need state(active tab)
+// - list of (Title, top_content, content) for each tab type
 pub fn sidebar(
     title: &str,
     expanded: &mut bool,

@@ -2,8 +2,10 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
+pub mod folder;
 pub mod ui;
 
+use crate::folder::*;
 use crate::ui::*;
 
 const KEY_ROOTS: &str = "roots";
