@@ -505,7 +505,7 @@ mod tests {
         d.load(&mut t, ID);
 
         for (nav, want, rows) in [
-            (Nav::Down, "", 1), // Root
+            (Nav::Down, "", 1),   // Root
             (Nav::Right, "", 3),  // open, stay
             (Nav::Right, "a", 3), // first child
             (Nav::Right, "a", 4), // open, stay

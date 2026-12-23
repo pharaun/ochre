@@ -1,11 +1,15 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui;
 
 pub mod folder;
+pub mod folder_ui;
 pub mod ui;
 
 use crate::folder::*;
+use crate::folder_ui::*;
 use crate::ui::*;
 
 const KEY_ROOTS: &str = "roots";
@@ -25,7 +29,11 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "ochre",
         options,
-        Box::new(move |cc| Ok(Box::new(OchreApp::new(cc, extra_roots)))),
+        Box::new(move |cc| {
+            let mut app = OchreApp::new(cc, extra_roots);
+            app.scan_all(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
     )
 }
 
@@ -38,12 +46,29 @@ enum AppMode {
     Decide,
 }
 
+enum RootsAction {
+    Refresh,
+    // TODO: add what was selected in a rfd picker
+    Add,
+}
+
+type ScanResult = (RootId, std::io::Result<Scan>);
+
 struct OchreApp {
     mode: AppMode,
 
     // Sub-mode views
     //browse: Browse,
     left_expanded: bool,
+
+    // TODO: See if we can't simplify this set of state
+    roots: Vec<(RootId, PathBuf)>,
+    tree: FolderTree,
+    view: FolderTreeView,
+    gallery_folder: Option<PathBuf>,
+    scanning: HashSet<RootId>,
+    tx: Sender<ScanResult>,
+    rx: Receiver<ScanResult>,
     //decide: Decide,
 }
 
@@ -52,19 +77,31 @@ impl OchreApp {
         apply_theme(&cc.egui_ctx);
 
         // Load stored values from egui storage
-        let mut roots: Vec<PathBuf> = load(cc.storage, KEY_ROOTS).unwrap_or_default();
+        let mut roots: Vec<(RootId, PathBuf)> = load(cc.storage, KEY_ROOTS).unwrap_or_default();
 
+        // Just generate new ids, since when we add it into the tree it will drop any
+        // duplicate root paths
         for r in &extra_roots {
-            if !roots.contains(r) {
-                roots.push(r.clone());
-            }
+            roots.push((RootId::generate(), r.clone()));
+        }
+
+        let (tx, rx) = channel();
+
+        let mut tree = FolderTree::default();
+        for (id, path) in &roots {
+            tree.add_root(*id, path.clone());
         }
 
         Self {
             mode: AppMode::Browse,
-
-            // Browse state
             left_expanded: true,
+            roots,
+            tree,
+            view: FolderTreeView::new("roots"),
+            gallery_folder: None,
+            scanning: HashSet::new(),
+            tx,
+            rx,
         }
     }
 
@@ -93,6 +130,11 @@ impl OchreApp {
     }
 
     fn browse(&mut self, ui: &mut egui::Ui) {
+        self.receive_scans();
+
+        let picking = false;
+        let mut action = None;
+        let mut selection_changed = false;
         sidebar(
             "Roots",
             &mut self.left_expanded,
@@ -100,30 +142,67 @@ impl OchreApp {
             Side::Left,
             |ui| {
                 if ui.button("⟳").on_hover_text("Refresh").clicked() {
-                    println!("refresh");
+                    action = Some(RootsAction::Refresh);
                 }
                 let picking = false;
                 if ui
                     .add_enabled(!picking, egui::Button::new("＋ Add…"))
                     .clicked()
                 {
-                    println!("picking");
+                    action = Some(RootsAction::Add);
                 }
             },
-            |ui| {
-                ui.label("content");
-            },
+            |ui| selection_changed = self.view.show(ui, &mut self.tree),
         );
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("Hello World!");
+        match action {
+            Some(RootsAction::Refresh) => self.scan_all(ui.ctx()),
+            Some(RootsAction::Add) => println!("picking"),
+            None => {}
+        }
+        if selection_changed {
+            self.gallery_folder = self.tree.selected().map(|pos| self.tree.full_path(pos));
+        }
+
+        egui::CentralPanel::default().show(ui, |ui| match &self.gallery_folder {
+            Some(path) => ui.label(format!("Gallery goes here: {}", path.display())),
+            None => ui.label("Select a folder"),
         });
     }
-}
 
-// Layout:
-// left -> (expanded) -> root, +add....
-// left -> (collapsed) -> (vertical root)
+    // TODO: find better spot - protype
+    fn scan_all(&mut self, ctx: &egui::Context) {
+        for (id, path) in self.roots.clone() {
+            if !self.scanning.insert(id) {
+                continue;
+            }
+            let (tx, ctx) = (self.tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let result = scan(&path);
+                let _ = tx.send((id, result));
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    fn receive_scans(&mut self) {
+        while let Ok((id, result)) = self.rx.try_recv() {
+            self.scanning.remove(&id);
+            match result {
+                Ok(scan) => {
+                    for err in &scan.errors {
+                        eprintln!("skipped: {err}");
+                    }
+                    self.tree.set_folders(id, scan);
+                }
+                Err(err) => {
+                    eprintln!("offline: {err}");
+                    self.tree.set_offline(id);
+                }
+            }
+        }
+    }
+}
 
 impl eframe::App for OchreApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
