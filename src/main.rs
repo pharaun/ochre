@@ -1,8 +1,15 @@
 use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::iter;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::Builder;
 
 use eframe::egui;
+
+use pollster::FutureExt as _;
+use rfd::AsyncFileDialog;
 
 pub mod folder;
 pub mod folder_ui;
@@ -52,6 +59,45 @@ enum RootsAction {
     Add,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Location {
+    id: RootId,
+    // "" = the root itself
+    rel: PathBuf,
+}
+
+impl Location {
+    fn from_full(roots: &Vec<(RootId, PathBuf)>, full: &Path) -> Option<Self> {
+        // We don't know the root assocated, iterate through the roots and find the matching one
+        for (id, path) in roots.iter() {
+            if let Ok(rel) = full.strip_prefix(path).map(|p| p.to_path_buf()) {
+                return Some(Self { id: *id, rel });
+            }
+        }
+        None
+    }
+
+    fn full_path(&self, roots: &Vec<(RootId, PathBuf)>) -> Option<PathBuf> {
+        let Some(root) = roots.iter().find(|(id, _)| *id == self.id) else {
+            eprintln!("Stale id: {:?}", self.id);
+            return None;
+        };
+        if self.rel.as_os_str().is_empty() {
+            Some(root.1.clone())
+        } else {
+            Some(root.1.join(&self.rel))
+        }
+    }
+
+    // Root first as one piece, rest per folder
+    fn crumbs<'a>(&'a self, roots: &'a Vec<(RootId, PathBuf)>) -> impl Iterator<Item = &'a OsStr> {
+        let Some((_, root)) = roots.iter().find(|(id, _)| *id == self.id) else {
+            panic!("Failable iter here");
+        };
+        iter::once(root.as_os_str()).chain(self.rel.iter())
+    }
+}
+
 type ScanResult = (RootId, std::io::Result<Scan>);
 
 struct OchreApp {
@@ -65,10 +111,16 @@ struct OchreApp {
     roots: Vec<(RootId, PathBuf)>,
     tree: FolderTree,
     view: FolderTreeView,
-    gallery_folder: Option<PathBuf>,
+    gallery_folder: Option<Location>,
+
+    // Scanner
     scanning: HashSet<RootId>,
     tx: Sender<ScanResult>,
     rx: Receiver<ScanResult>,
+
+    // Picker
+    ptx: Sender<Option<PathBuf>>,
+    prx: Receiver<Option<PathBuf>>,
     //decide: Decide,
 }
 
@@ -86,6 +138,7 @@ impl OchreApp {
         }
 
         let (tx, rx) = channel();
+        let (ptx, prx) = channel();
 
         let mut tree = FolderTree::default();
         for (id, path) in &roots {
@@ -102,6 +155,8 @@ impl OchreApp {
             scanning: HashSet::new(),
             tx,
             rx,
+            ptx,
+            prx,
         }
     }
 
@@ -129,9 +184,27 @@ impl OchreApp {
         });
     }
 
-    fn browse(&mut self, ui: &mut egui::Ui) {
-        self.receive_scans();
+    fn breadcrumb(&self, ui: &mut egui::Ui) {
+        match self.gallery_folder {
+            None => {
+                ui.label("Select a folder");
+            }
+            Some(ref path) => {
+                ui.horizontal_wrapped(|ui| {
+                    for (i, crumb) in path.crumbs(&self.roots).enumerate() {
+                        if i > 0 {
+                            ui.weak("›");
+                        }
+                        if ui.small_button(crumb.to_string_lossy()).clicked() {
+                            println!("Clicked: {:?}", crumb);
+                        }
+                    }
+                });
+            }
+        }
+    }
 
+    fn browse(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let picking = false;
         let mut action = None;
         let mut selection_changed = false;
@@ -157,32 +230,48 @@ impl OchreApp {
 
         match action {
             Some(RootsAction::Refresh) => self.scan_all(ui.ctx()),
-            Some(RootsAction::Add) => println!("picking"),
+            Some(RootsAction::Add) => self.start_folder_pick(ui.ctx(), frame),
             None => {}
         }
         if selection_changed {
-            self.gallery_folder = self.tree.selected().map(|pos| self.tree.full_path(pos));
+            self.gallery_folder = self.tree.selected().map(|pos| {
+                let (id, rel) = self.tree.location(pos);
+                Location {
+                    id,
+                    rel: rel.to_path_buf(),
+                }
+            });
         }
 
-        egui::CentralPanel::default().show(ui, |ui| match &self.gallery_folder {
-            Some(path) => ui.label(format!("Gallery goes here: {}", path.display())),
-            None => ui.label("Select a folder"),
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.breadcrumb(ui);
+
+            ui.separator();
+
+            match &self.gallery_folder {
+                Some(_path) => ui.label("Gallery goes here"),
+                None => ui.label("Select a folder"),
+            }
         });
     }
 
     // TODO: find better spot - protype
     fn scan_all(&mut self, ctx: &egui::Context) {
         for (id, path) in self.roots.clone() {
-            if !self.scanning.insert(id) {
-                continue;
-            }
-            let (tx, ctx) = (self.tx.clone(), ctx.clone());
-            std::thread::spawn(move || {
-                let result = scan(&path);
-                let _ = tx.send((id, result));
-                ctx.request_repaint();
-            });
+            self.scan_one(ctx, id, path);
         }
+    }
+
+    fn scan_one(&mut self, ctx: &egui::Context, id: RootId, path: PathBuf) {
+        if !self.scanning.insert(id) {
+            return;
+        }
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let result = scan(&path);
+            let _ = tx.send((id, result));
+            ctx.request_repaint();
+        });
     }
 
     fn receive_scans(&mut self) {
@@ -202,6 +291,34 @@ impl OchreApp {
             }
         }
     }
+
+    // Picker bits
+    fn start_folder_pick(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let pick = rfd::AsyncFileDialog::new()
+            .set_title("Add root")
+            .set_parent(frame)
+            .pick_folder();
+
+        let ptx = self.ptx.clone();
+        let ctx = ctx.clone();
+        let spawned = Builder::new()
+            .name("ochre-folder-pick".to_owned())
+            .spawn(move || {
+                let dir = pollster::block_on(pick).map(|h| h.path().to_path_buf());
+                drop(ptx.send(dir));
+                ctx.request_repaint();
+            });
+    }
+
+    fn receive_picker(&mut self, ctx: &egui::Context) {
+        while let Ok(Some(result)) = self.prx.try_recv() {
+            let id = RootId::generate();
+            if self.tree.add_root(id, result.clone()) {
+                self.roots.push((id, result.clone()));
+                self.scan_one(ctx, id, result);
+            }
+        }
+    }
 }
 
 impl eframe::App for OchreApp {
@@ -210,10 +327,15 @@ impl eframe::App for OchreApp {
 
         match self.mode {
             AppMode::Browse => {
-                self.browse(ui);
+                self.browse(ui, frame);
             }
             AppMode::Decide => {}
         }
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.receive_scans();
+        self.receive_picker(ctx);
     }
 }
 

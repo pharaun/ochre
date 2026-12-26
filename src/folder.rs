@@ -242,7 +242,7 @@ impl FolderTree {
 
     pub fn rows(&self) -> Vec<Pos> {
         let mut rows = Vec::new();
-        for (root, r) in self.roots.iter().enumerate() {
+        for (_, r) in self.roots.iter().enumerate() {
             let mut i = 0;
             while i < r.folders.len() {
                 rows.push(Pos {

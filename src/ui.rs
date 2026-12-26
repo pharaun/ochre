@@ -18,7 +18,7 @@ enum Request {
     Close,
 }
 
-struct HeaderRow {
+pub struct HeaderRow {
     title: egui::Response,
     width: f32,
 }
@@ -35,7 +35,7 @@ pub fn sidebar(
     content: impl FnOnce(&mut egui::Ui),
 ) {
     // Measure once a frame, this measurement is used next frame
-    let min_width_id = egui::Id::new(("sidebar_min_width", side, title));
+    let min_width_id = ui.make_persistent_id(("sidebar_min_width", side, title));
     let min_width = ui
         .data(|d| d.get_temp::<f32>(min_width_id))
         .unwrap_or(120.0);
