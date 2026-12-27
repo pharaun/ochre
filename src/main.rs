@@ -204,6 +204,10 @@ impl OchreApp {
         }
     }
 
+    fn thumbnail_gallery(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+
+    }
+
     fn browse(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let picking = false;
         let mut action = None;
@@ -249,8 +253,10 @@ impl OchreApp {
             ui.separator();
 
             match &self.gallery_folder {
-                Some(_path) => ui.label("Gallery goes here"),
-                None => ui.label("Select a folder"),
+                Some(path) => self.thumbnail_gallery(ui, frame),
+                None => {
+                    ui.label("Select a folder");
+                },
             }
         });
     }
